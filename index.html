@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <title>تحدي الأساطير - نظام الرومات</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700;900&display=swap" rel="stylesheet">
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    
+    <style>
+        :root { --main: #c0392b; --accent: #f1c40f; --dark: #0a0a0a; --win: #27ae60; }
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Cairo', sans-serif; }
+        body { background: var(--dark); color: white; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .container { width: 95%; max-width: 800px; background: #151515; padding: 30px; border-radius: 20px; border: 5px solid var(--main); text-align: center; }
+        .screen { display: none; flex-direction: column; gap: 15px; }
+        .active { display: flex; }
+        
+        /* نظام عداد اللاعبين */
+        .room-stats { display: flex; justify-content: space-between; background: #222; padding: 10px 20px; border-radius: 10px; margin-bottom: 10px; border-bottom: 3px solid var(--main); }
+        .players-list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 15px 0; }
+        .p-card { background: #000; padding: 10px; border-radius: 8px; border: 1px solid #333; display: flex; justify-content: space-between; align-items: center; }
+        .p-card.is-ready { border-color: var(--win); background: #062010; }
+
+        .btn { padding: 15px; border-radius: 12px; border: none; cursor: pointer; font-weight: 900; font-size: 1.1rem; background: var(--main); color: white; transition: 0.3s; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        input { padding: 15px; border-radius: 10px; border: 2px solid #333; background: #000; color: #fff; text-align: center; font-size: 1.2rem; }
+        
+        #timer-bar { width: 100%; height: 10px; background: #222; border-radius: 5px; overflow: hidden; }
+        #timer-fill { width: 100%; height: 100%; background: var(--accent); transition: 15s linear; }
+        .options-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .opt { background: #222; padding: 18px; border-radius: 12px; cursor: pointer; border: 2px solid #444; }
+        .opt.selected { border-color: var(--accent); background: #333; }
+        .correct { background: var(--win) !important; }
+        .wrong { background: var(--main) !important; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <div id="home" class="screen active">
+            <h1>تحدي الأساطير 💀</h1>
+            <input type="text" id="p-name" placeholder="ادخل لقبك القتالي">
+            <button class="btn" onclick="initRoom('create')">إنشاء روم (4 لاعبين)</button>
+            <div style="color: #666;">--- أو انضم لصديق ---</div>
+            <input type="text" id="join-code-input" placeholder="كود الروم">
+            <button class="btn" style="background:#2980b9" onclick="initRoom('join')">دخول الروم</button>
+        </div>
+
+        <div id="lobby" class="screen">
+            <div class="room-stats">
+                <span>كود: <b id="display-room-code" style="color:var(--accent)">----</b></span>
+                <span>اللاعبين: <b id="player-count">0/4</b></span>
+            </div>
+            <div id="auto-start-timer" style="color:var(--accent); font-weight:bold;"></div>
+            <div class="players-list" id="lobby-players-list">
+                </div>
+            <button id="ready-btn" class="btn" style="background:var(--win)" onclick="setReady()">أنا جاهز (Ready)</button>
+        </div>
+
+        <div id="game" class="screen">
+            <div id="timer-bar"><div id="timer-fill"></div></div>
+            <h3 id="q-text" style="font-size: 1.4rem; margin: 10px 0;"></h3>
+            <div class="options-grid" id="options"></div>
+        </div>
+
+        <div id="result" class="screen">
+            <h1>قائمة الأساطير 🏆</h1>
+            <div id="leaderboard" style="display: flex; flex-direction: column; gap: 10px;"></div>
+            <button class="btn" style="margin-top:20px" onclick="location.reload()">العودة للرئيسية</button>
+        </div>
+    </div>
+
+<script>
+    // --- إعدادات الفايربيز (ضع الرابط الخاص بك هنا) ---
+    const firebaseConfig = { databaseURL: "https://YOUR-PROJECT.ID.firebaseio.com" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let roomCode, playerName, myId, myScore = 0, qIdx = 0, myChoice = -1;
+    const questions = [
+        {q: "من هو القائد الذي فتح الأندلس؟", o: ["طارق بن زياد", "خالد بن الوليد", "عمرو بن العاص", "صلاح الدين"], c: 0},
+        {q: "ما هو الكوكب الأحمر؟", o: ["الأرض", "المريخ", "زحل", "المشتري"], c: 1},
+        {q: "أطول نهر في العالم؟", o: ["الأمازون", "النيل", "الفرات", "الدانوب"], c: 1}
+        // أضف بقية الأسئلة هنا...
+    ];
+
+    function initRoom(type) {
+        playerName = document.getElementById('p-name').value;
+        if(!playerName) return alert("سجل اسمك!");
+        myId = 'player_' + Math.random().toString(36).substr(2, 5);
+        roomCode = (type === 'create') ? Math.floor(1000 + Math.random() * 9000).toString() : document.getElementById('join-code-input').value;
+        
+        if(!roomCode) return alert("ادخل الكود!");
+        
+        document.getElementById('display-room-code').innerText = roomCode;
+        showScreen('lobby');
+        joinLogic();
+    }
+
+    function joinLogic() {
+        const roomRef = db.ref('rooms/' + roomCode);
+        
+        // 1. إضافة اللاعب للروم
+        roomRef.child('players/' + myId).set({ name: playerName, ready: false, score: 0 });
+
+        // 2. متابعة التغييرات لحظياً
+        roomRef.on('value', (snapshot) => {
+            const data = snapshot.val();
+            if(!data) return;
+
+            const playersArr = Object.values(data.players || {});
+            updateUI(playersArr);
+
+            // منطق البدء التلقائي (لو الوقت عدا دقيقة ومعانا 2 على الأقل جاهزين)
+            if (data.status === 'playing') {
+                if (qIdx === 0) startGame();
+                if (data.currentQ > qIdx) { qIdx = data.currentQ; loadQuestion(); }
+            }
+
+            // فحص هل نحدث التايمر الخاص بالدقيقة
+            if (playersArr.length >= 2 && data.status === 'waiting') {
+                checkAutoStart(roomRef, playersArr);
+            }
+        });
+    }
+
+    function updateUI(players) {
+        document.getElementById('player-count').innerText = `${players.length}/4`;
+        const list = document.getElementById('lobby-players-list');
+        list.innerHTML = players.map(p => `
+            <div class="p-card ${p.ready ? 'is-ready' : ''}">
+                <span>${p.name}</span>
+                <span>${p.ready ? '✅ جاهز' : '⏳ ينتظر'}</span>
+            </div>
+        `).join('');
+
+        // إذا اكتمل العدد (4) والكل جاهز، ابدأ فوراً
+        if (players.length >= 4 && players.every(p => p.ready)) {
+            db.ref('rooms/' + roomCode).update({ status: 'playing', currentQ: 0 });
+        }
+    }
+
+    function setReady() {
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ ready: true });
+        document.getElementById('ready-btn').disabled = true;
+        document.getElementById('ready-btn').innerText = "في انتظار البقية...";
+    }
+
+    function checkAutoStart(ref, players) {
+        // إذا مر وقت طويل أو ضغط الجميع Ready، صاحب الروم يحول الحالة لـ Playing
+        // للتبسيط: إذا الكل جاهز (حتى لو 2 فقط) يبدأ الجيم
+        if (players.length >= 2 && players.every(p => p.ready)) {
+             ref.update({ status: 'playing', currentQ: 0 });
+        }
+    }
+
+    function startGame() {
+        showScreen('game');
+        loadQuestion();
+    }
+
+    function loadQuestion() {
+        if (qIdx >= questions.length) return showFinalResults();
+        myChoice = -1;
+        const q = questions[qIdx];
+        document.getElementById('q-text').innerText = q.q;
+        const optsDiv = document.getElementById('options');
+        optsDiv.innerHTML = q.o.map((opt, i) => `<div class="opt" onclick="choose(${i}, this)">${opt}</div>`).join('');
+        
+        const fill = document.getElementById('timer-fill');
+        fill.style.transition = 'none'; fill.style.width = '100%';
+        setTimeout(() => { fill.style.transition = 'width 15s linear'; fill.style.width = '0%'; }, 100);
+
+        // الانتقال للسؤال التالي بعد 16 ثانية
+        if (myId === Object.keys(db.ref('rooms/' + roomCode + '/players'))[0]) { // صاحب الروم فقط يتحكم بالوقت
+             setTimeout(() => {
+                db.ref('rooms/' + roomCode).update({ currentQ: qIdx + 1 });
+             }, 16000);
+        }
+    }
+
+    function choose(i, el) {
+        if (myChoice !== -1) return;
+        myChoice = i;
+        el.classList.add('selected');
+        if (i === questions[qIdx].c) {
+            myScore += 100;
+            db.ref('rooms/' + roomCode + '/players/' + myId).update({ score: myScore });
+        }
+    }
+
+    function showFinalResults() {
+        showScreen('result');
+        db.ref('rooms/' + roomCode + '/players').once('value', (snap) => {
+            const players = Object.values(snap.val()).sort((a,b) => b.score - a.score);
+            const leaderboard = document.getElementById('leaderboard');
+            leaderboard.innerHTML = players.map((p, idx) => `
+                <div class="p-card" style="border-color:${idx==0?'gold':'#333'}">
+                    <span>${idx+1}. ${p.name}</span>
+                    <span style="color:var(--accent)">${p.score} نقطة</span>
+                </div>
+            `).join('');
+        });
+    }
+
+    function showScreen(id) {
+        document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+        document.getElementById(id).classList.add('active');
+    }
+</script>
+</body>
+</html>
